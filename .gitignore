@@ -1,0 +1,13 @@
+.DS_Store
+DerivedData/
+.derivedData*/
+build/
+tmp/
+output/
+outputs/
+screenshots/*
+!screenshots/gardenops-cover.png
+*.xcuserstate
+*.xcresult
+xcuserdata/
+.swiftpm/
