@@ -444,28 +444,7 @@ struct CalendarView: View {
     }
 
     private func convert(_ recurring: RecurringJob) {
-        let job = Job(
-            client: recurring.client,
-            date: recurring.nextDate,
-            title: recurring.title,
-            serviceType: recurring.serviceType,
-            status: .scheduled,
-            notes: recurring.notes
-        )
-        modelContext.insert(job)
-
-        switch recurring.frequency {
-        case .weekly:
-            recurring.nextDate = calendar.date(byAdding: .weekOfYear, value: 1, to: recurring.nextDate) ?? recurring.nextDate
-        case .biweekly:
-            recurring.nextDate = calendar.date(byAdding: .weekOfYear, value: 2, to: recurring.nextDate) ?? recurring.nextDate
-        case .monthly:
-            recurring.nextDate = calendar.date(byAdding: .month, value: 1, to: recurring.nextDate) ?? recurring.nextDate
-        case .seasonal:
-            recurring.nextDate = calendar.date(byAdding: .month, value: 3, to: recurring.nextDate) ?? recurring.nextDate
-        case .custom:
-            recurring.isActive = false
-        }
+        _ = try? InterventionGenerationService.convertRecurrence(recurring, in: modelContext, calendar: calendar)
     }
 
     private static func makeCalendar() -> Calendar {
@@ -917,6 +896,14 @@ private struct CalendarJobRow: View {
         trimmed(job.serviceType?.name)
     }
 
+    private var sourceTitle: String {
+        switch job.source {
+        case .manual: "Intervento manuale"
+        case .annualPlan: "Generato da piano annuale"
+        case .recurrence: "Generato da ricorrenza"
+        }
+    }
+
     private var clientName: String {
         trimmed(job.client?.name) ?? "Nessun cliente"
     }
@@ -998,6 +985,7 @@ private struct CalendarJobRow: View {
                         if let serviceName {
                             rowMeta(serviceName, symbol: "tag", tint: .secondary)
                         }
+                        rowMeta(sourceTitle, symbol: "point.3.connected.trianglepath.dotted", tint: .secondary)
                         if let clientAddress {
                             rowMeta(clientAddress, symbol: "mappin.and.ellipse", tint: .secondary)
                                 .lineLimit(2)

@@ -188,6 +188,11 @@ enum DataRestoreService {
                 notes: row["notes"] as? String ?? "",
                 pricingMode: JobPricingMode(rawValue: row["pricingMode"] as? String ?? "") ?? .calculated,
                 fixedPrice: decimal(row, "fixedPrice"),
+                source: InterventionSource(rawValue: row["source"] as? String ?? "") ?? .manual,
+                annualPlanID: (row["annualPlanID"] as? String).flatMap(UUID.init(uuidString:)),
+                annualPlanItemID: (row["annualPlanItemID"] as? String).flatMap(UUID.init(uuidString:)),
+                recurrenceID: (row["recurrenceID"] as? String).flatMap(UUID.init(uuidString:)),
+                sourceOccurrenceDate: (row["sourceOccurrenceDate"] as? String).flatMap { iso.date(from: $0) },
                 paymentStatus: JobPaymentStatus(rawValue: row["paymentStatus"] as? String ?? "") ?? .unpaid,
                 paymentMethod: PaymentMethod(rawValue: row["paymentMethod"] as? String ?? ""),
                 paidAmount: decimal(row, "paidAmount"),
@@ -785,6 +790,11 @@ enum DataRestoreService {
             item.notes = row["notes"] as? String ?? ""
             item.pricingMode = JobPricingMode(rawValue: row["pricingMode"] as? String ?? "") ?? .calculated
             item.fixedPrice = decimal(row, "fixedPrice")
+            item.source = InterventionSource(rawValue: row["source"] as? String ?? "") ?? .manual
+            item.annualPlanID = uuidValue(row["annualPlanID"])
+            item.annualPlanItemID = uuidValue(row["annualPlanItemID"])
+            item.recurrenceID = uuidValue(row["recurrenceID"])
+            item.sourceOccurrenceDate = optionalDate(row, "sourceOccurrenceDate")
             item.paymentStatus = JobPaymentStatus(rawValue: row["paymentStatus"] as? String ?? "") ?? .unpaid
             item.paymentMethod = PaymentMethod(rawValue: row["paymentMethod"] as? String ?? "")
             item.paidAmount = decimal(row, "paidAmount")

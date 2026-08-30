@@ -220,11 +220,59 @@ actor RecordDeletionActor {
             return RecordDeletionResult(recordID: recurringJobID, deleted: false)
         }
 
+        // Generated work is legitimate scheduled work.  Deleting its template
+        // must not delete it or leave a dangling recurrence reference: retain
+        // it as an explicitly manual intervention instead.
+        for job in try modelContext.fetch(FetchDescriptor<Job>()) where job.recurrenceID == recurringJobID {
+            job.source = .manual
+            job.recurrenceID = nil
+            job.sourceOccurrenceDate = nil
+            job.updatedAt = .now
+        }
         recurringJob.client = nil
         recurringJob.serviceType = nil
         modelContext.delete(recurringJob)
         try modelContext.save()
         return RecordDeletionResult(recordID: recurringJobID, deleted: true)
+    }
+
+    func deleteAnnualPlanItem(id planItemID: UUID) throws -> RecordDeletionResult {
+        guard let item = try modelContext.fetch(FetchDescriptor<AnnualMaintenancePlanItem>())
+            .first(where: { $0.id == planItemID })
+        else { return RecordDeletionResult(recordID: planItemID, deleted: false) }
+
+        for job in try modelContext.fetch(FetchDescriptor<Job>()) where job.annualPlanItemID == planItemID {
+            job.source = .manual
+            job.annualPlanID = nil
+            job.annualPlanItemID = nil
+            job.sourceOccurrenceDate = nil
+            job.updatedAt = .now
+        }
+        item.plan?.items.removeAll { $0 === item }
+        item.generatedJob = nil
+        modelContext.delete(item)
+        try modelContext.save()
+        return RecordDeletionResult(recordID: planItemID, deleted: true)
+    }
+
+    func deleteAnnualPlan(id planID: UUID) throws -> RecordDeletionResult {
+        guard let plan = try modelContext.fetch(FetchDescriptor<AnnualMaintenancePlan>())
+            .first(where: { $0.id == planID })
+        else { return RecordDeletionResult(recordID: planID, deleted: false) }
+
+        let itemIDs = Set(plan.items.map(\.id))
+        for job in try modelContext.fetch(FetchDescriptor<Job>()) where job.annualPlanID == planID || job.annualPlanItemID.map(itemIDs.contains) == true {
+            job.source = .manual
+            job.annualPlanID = nil
+            job.annualPlanItemID = nil
+            job.sourceOccurrenceDate = nil
+            job.updatedAt = .now
+        }
+        for item in plan.items { item.generatedJob = nil; modelContext.delete(item) }
+        plan.items.removeAll()
+        modelContext.delete(plan)
+        try modelContext.save()
+        return RecordDeletionResult(recordID: planID, deleted: true)
     }
 
     func deleteSupplierBill(id supplierBillID: UUID) throws -> RecordDeletionResult {

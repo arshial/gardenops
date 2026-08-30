@@ -129,6 +129,7 @@ struct AnnualPlansView: View {
             AnnualPlanItemEditorView(
                 item: nil,
                 plans: plans,
+                jobs: jobs,
                 clients: clients,
                 services: services,
                 defaultClient: defaultItemClientID.flatMap { id in clients.first { $0.id == id } },
@@ -144,6 +145,7 @@ struct AnnualPlansView: View {
                 AnnualPlanItemEditorView(
                     item: item,
                     plans: plans,
+                    jobs: jobs,
                     clients: clients,
                     services: services,
                     defaultClient: item.client,
@@ -676,6 +678,7 @@ private struct AnnualPlanItemEditorView: View {
     @Environment(\.modelContext) private var modelContext
     let item: AnnualMaintenancePlanItem?
     let plans: [AnnualMaintenancePlan]
+    let jobs: [Job]
     let clients: [Client]
     let services: [ServiceType]
     let selectedYear: Int
@@ -696,6 +699,7 @@ private struct AnnualPlanItemEditorView: View {
     init(
         item: AnnualMaintenancePlanItem?,
         plans: [AnnualMaintenancePlan],
+        jobs: [Job],
         clients: [Client],
         services: [ServiceType],
         defaultClient: Client?,
@@ -704,6 +708,7 @@ private struct AnnualPlanItemEditorView: View {
     ) {
         self.item = item
         self.plans = plans
+        self.jobs = jobs
         self.clients = clients
         self.services = services
         self.selectedYear = selectedYear
@@ -823,18 +828,33 @@ private struct AnnualPlanItemEditorView: View {
         }
 
         if let item {
+            let linkedJob = item.generatedJob ?? jobs.first { $0.annualPlanItemID == item.id }
             item.plan = plan
             item.client = client
             item.date = date
             item.serviceType = serviceID.flatMap { id in services.first { $0.id == id } }
             item.serviceNameSnapshot = cleanServiceName
             item.itemDescription = descriptionText
-            item.status = status
+            item.status = linkedJob == nil ? status : .generated
             item.priceMode = priceMode
             item.amount = amount
             item.recurrenceNote = recurrenceNote
             item.colorTag = colorTag
             item.updatedAt = .now
+            // Rescheduling a generated plan item reschedules its intervention,
+            // but deliberately never overwrites the intervention's price
+            // snapshot with a later plan-price edit.
+            if let linkedJob {
+                linkedJob.date = date
+                linkedJob.title = cleanServiceName
+                linkedJob.jobDescription = descriptionText
+                linkedJob.serviceType = item.serviceType
+                linkedJob.annualPlanID = plan.id
+                linkedJob.annualPlanItemID = item.id
+                linkedJob.sourceOccurrenceDate = date
+                linkedJob.updatedAt = .now
+                item.generatedJob = linkedJob
+            }
         } else {
             let newItem = AnnualMaintenancePlanItem(
                 plan: plan,
@@ -1200,54 +1220,9 @@ private struct GeneratePlanJobsView: View {
     }
 
     private func generate() {
-        var generated = 0
-        var skipped = 0
-        for item in candidates {
-            if item.generatedJob != nil {
-                skipped += 1
-                continue
-            }
-            guard let client = item.client else {
-                skipped += 1
-                continue
-            }
-
-            let fixedPrice: Decimal
-            let pricingMode: JobPricingMode
-            if [.perWork, .custom].contains(item.priceMode), item.amount > 0 {
-                fixedPrice = item.amount
-                pricingMode = .fixed
-            } else {
-                fixedPrice = 0
-                pricingMode = .calculated
-            }
-
-            let job = Job(
-                client: client,
-                date: item.date,
-                title: item.displayServiceName,
-                jobDescription: item.itemDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? item.displayServiceName
-                    : item.itemDescription,
-                serviceType: item.serviceType,
-                status: .scheduled,
-                notes: item.recurrenceNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? "Generato dal piano annuale."
-                    : "Generato dal piano annuale. \(item.recurrenceNote)",
-                pricingMode: pricingMode,
-                fixedPrice: fixedPrice,
-                paymentStatus: .unpaid
-            )
-            modelContext.insert(job)
-            item.generatedJob = job
-            item.status = .generated
-            item.updatedAt = .now
-            generated += 1
-        }
-
         do {
-            try modelContext.save()
-            resultMessage = "Creati \(generated) interventi. Saltati \(skipped) già collegati o incompleti."
+            let result = try InterventionGenerationService.generateAnnualPlanItems(candidates, in: modelContext)
+            resultMessage = "Creati \(result.created) interventi. Collegati \(result.reconciled) esistenti. Saltati \(result.skipped) incompleti."
         } catch {
             resultMessage = error.localizedDescription
         }

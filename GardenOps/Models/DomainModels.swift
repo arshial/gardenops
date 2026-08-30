@@ -405,6 +405,15 @@ enum JobPricingMode: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// Persistent provenance for every calendar intervention.  The scalar IDs are
+/// deliberate: source records may subsequently be edited or removed without
+/// making an historical intervention untraceable.
+enum InterventionSource: String, Codable, CaseIterable, Identifiable {
+    case manual, annualPlan, recurrence
+
+    var id: String { rawValue }
+}
+
 enum BillStatus: String, Codable, CaseIterable, Identifiable, DisplayableStatus {
     case open, paid, cancelled
 
@@ -612,6 +621,11 @@ final class Job {
     var notes: String
     var pricingModeRaw: String = JobPricingMode.calculated.rawValue
     var fixedPrice: Decimal = 0
+    var sourceRaw: String = InterventionSource.manual.rawValue
+    var annualPlanID: UUID?
+    var annualPlanItemID: UUID?
+    var recurrenceID: UUID?
+    var sourceOccurrenceDate: Date?
     var paymentStatusRaw: String = JobPaymentStatus.unpaid.rawValue
     var paymentMethodRaw: String?
     var paidAmount: Decimal = 0
@@ -637,6 +651,11 @@ final class Job {
     var pricingMode: JobPricingMode {
         get { JobPricingMode(rawValue: pricingModeRaw) ?? .calculated }
         set { pricingModeRaw = newValue.rawValue }
+    }
+
+    var source: InterventionSource {
+        get { InterventionSource(rawValue: sourceRaw) ?? .manual }
+        set { sourceRaw = newValue.rawValue }
     }
 
     var paymentStatus: JobPaymentStatus {
@@ -691,6 +710,11 @@ final class Job {
         notes: String = "",
         pricingMode: JobPricingMode = .calculated,
         fixedPrice: Decimal = 0,
+        source: InterventionSource = .manual,
+        annualPlanID: UUID? = nil,
+        annualPlanItemID: UUID? = nil,
+        recurrenceID: UUID? = nil,
+        sourceOccurrenceDate: Date? = nil,
         paymentStatus: JobPaymentStatus = .unpaid,
         paymentMethod: PaymentMethod? = nil,
         paidAmount: Decimal = 0,
@@ -717,6 +741,11 @@ final class Job {
         self.notes = notes
         self.pricingModeRaw = pricingMode.rawValue
         self.fixedPrice = fixedPrice
+        self.sourceRaw = source.rawValue
+        self.annualPlanID = annualPlanID
+        self.annualPlanItemID = annualPlanItemID
+        self.recurrenceID = recurrenceID
+        self.sourceOccurrenceDate = sourceOccurrenceDate
         self.paymentStatusRaw = paymentStatus.rawValue
         self.paymentMethodRaw = paymentMethod?.rawValue
         self.paidAmount = paidAmount

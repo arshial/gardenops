@@ -302,6 +302,18 @@ struct AppShellView: View {
         }
 
         do {
+            let provenanceActor = InterventionProvenanceMigrationActor(modelContainer: modelContext.container)
+            if try await provenanceActor.run() > 0 {
+                didChangePersistentLinks = true
+            }
+        } catch {
+            failures.append("aggiornamento provenienza interventi: \(error.localizedDescription)")
+            GardenOpsLog.swiftData.error(
+                "Intervention provenance migration failed error=\(error.localizedDescription, privacy: .public)"
+            )
+        }
+
+        do {
             // Startup maintenance uses a new context; no retained @Query model is
             // passed into reconciliation after a delete or synchronization.
             let maintenanceContext = ModelContext(modelContext.container)

@@ -117,6 +117,11 @@ struct JobBackupDTO: Codable, Sendable {
     let serviceID: String
     let createdAt: String
     let updatedAt: String
+    let source: String?
+    let annualPlanID: String?
+    let annualPlanItemID: String?
+    let recurrenceID: String?
+    let sourceOccurrenceDate: String?
     let laborEntries: [LaborEntryBackupDTO]
     let equipmentUsages: [EquipmentUsageBackupDTO]
 }
@@ -318,7 +323,7 @@ struct ContractPricingRuleBackupDTO: Codable, Sendable {
 }
 
 struct BackupArchiveDTO: Codable, Sendable {
-    static let schemaVersion = 11
+    static let schemaVersion = 12
 
     let version: Int
     let exportedAt: String
@@ -505,6 +510,11 @@ actor BackupSnapshotActor {
                     serviceID: job.serviceType?.id.uuidString ?? "",
                     createdAt: date(job.createdAt),
                     updatedAt: date(job.updatedAt),
+                    source: job.source.rawValue,
+                    annualPlanID: job.annualPlanID?.uuidString,
+                    annualPlanItemID: job.annualPlanItemID?.uuidString,
+                    recurrenceID: job.recurrenceID?.uuidString,
+                    sourceOccurrenceDate: job.sourceOccurrenceDate.map(date),
                     laborEntries: sorted(job.laborEntries.map { entry in
                         LaborEntryBackupDTO(
                             id: entry.id.uuidString,
