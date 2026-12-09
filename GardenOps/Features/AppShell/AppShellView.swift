@@ -480,18 +480,19 @@ struct AppShellView: View {
                 applyingRemoteArchive = false
             }
             GardenOpsLog.importData.info("Merge import start operation=\(operationID.uuidString, privacy: .public)")
-            resetModelBoundViews()
-            await Task.yield()
             let importContext = ModelContext(modelContext.container)
             _ = try DataRestoreService.applyMergedArchive(from: mergedData, context: importContext)
             try RecordSyncService.acceptMergedArchive(mergedData)
             modelContext.processPendingChanges()
-            resetModelBoundViews()
+            GardenOpsLog.swiftData.debug("ModelContext refreshed after merge without resetting navigation")
             lastSyncDate = Date.now.timeIntervalSince1970
             UserDefaults.standard.set(
                 "Dati uniti con \(session.remoteDeviceName)",
                 forKey: "gardenops.sync.status"
             )
+            if !session.conflicts.isEmpty {
+                syncMessage = "Sincronizzazione completata: risolti \(session.conflicts.count) conflitti conservando, per ogni record, la versione modificata più di recente. È disponibile il backup automatico precedente all’unione."
+            }
             syncFingerprint = archiveFingerprint(mergedData)
             syncRevision = Date.now.timeIntervalSince1970
             if rebroadcast {

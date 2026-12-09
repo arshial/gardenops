@@ -361,6 +361,7 @@ enum DataRestoreService {
                 dateIssued: date(row, "issued"),
                 dueDate: date(row, "due"),
                 status: InvoiceStatus(rawValue: row["status"] as? String ?? "") ?? .issued,
+                draftKind: row["draftKind"] as? String ?? "",
                 notes: row["notes"] as? String ?? "",
                 documentType: documentType,
                 taxRateSnapshot: decimal(row, "taxRate"),
@@ -956,6 +957,7 @@ enum DataRestoreService {
             item.dateIssued = date(row, "issued")
             item.dueDate = date(row, "due")
             item.status = InvoiceStatus(rawValue: row["status"] as? String ?? "") ?? .issued
+            item.draftKindRaw = row["draftKind"] as? String ?? ""
             item.notes = row["notes"] as? String ?? ""
             item.documentType = documentType
             item.taxRateSnapshot = decimal(row, "taxRate")

@@ -185,6 +185,7 @@ struct InvoiceBackupDTO: Codable, Sendable {
     let issued: String
     let due: String
     let status: String
+    let draftKind: String
     let documentType: String
     let taxRate: String
     let creditNote: Bool
@@ -323,7 +324,7 @@ struct ContractPricingRuleBackupDTO: Codable, Sendable {
 }
 
 struct BackupArchiveDTO: Codable, Sendable {
-    static let schemaVersion = 12
+    static let schemaVersion = 13
 
     let version: Int
     let exportedAt: String
@@ -586,6 +587,7 @@ actor BackupSnapshotActor {
                     issued: date(invoice.dateIssued),
                     due: date(invoice.dueDate),
                     status: invoice.statusRaw,
+                    draftKind: invoice.draftKindRaw,
                     documentType: invoice.documentType.rawValue,
                     taxRate: decimal(invoice.taxRateSnapshot),
                     creditNote: invoice.isCreditNote,

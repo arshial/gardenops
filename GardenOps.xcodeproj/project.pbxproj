@@ -325,7 +325,7 @@
 				CODE_SIGN_ENTITLEMENTS = GardenOps/GardenOps.entitlements;
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = "GardenOps/GardenOps-macOS.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 6;
+				CURRENT_PROJECT_VERSION = 9;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_LANGUAGE = it;
 				DEVELOPMENT_TEAM = WGML439W8B;
@@ -338,6 +338,8 @@
 				INFOPLIST_FILE = GardenOps/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "GardenOps Gestionale";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.business";
+				INFOPLIST_KEY_NSAppleEventsUsageDescription = "GardenOps usa Numbers per convertire in CSV gli archivi selezionati per l’importazione.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "GardenOps usa la rete locale per sincronizzare automaticamente i dati tra iPhone e iPad collegati alla stessa rete Wi-Fi.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -362,7 +364,7 @@
 				CODE_SIGN_ENTITLEMENTS = GardenOps/GardenOps.entitlements;
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = "GardenOps/GardenOps-macOS.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 6;
+				CURRENT_PROJECT_VERSION = 9;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_LANGUAGE = it;
 				DEVELOPMENT_TEAM = WGML439W8B;
@@ -374,6 +376,8 @@
 				INFOPLIST_FILE = GardenOps/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "GardenOps Gestionale";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.business";
+				INFOPLIST_KEY_NSAppleEventsUsageDescription = "GardenOps usa Numbers per convertire in CSV gli archivi selezionati per l’importazione.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "GardenOps usa la rete locale per sincronizzare automaticamente i dati tra iPhone e iPad collegati alla stessa rete Wi-Fi.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;

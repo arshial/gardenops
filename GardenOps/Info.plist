@@ -6,9 +6,5 @@
 	<array>
 		<string>_gardenops-sync._tcp</string>
 	</array>
-	<key>NSLocalNetworkUsageDescription</key>
-	<string>GardenOps usa la rete locale per sincronizzare automaticamente i dati tra iPhone e iPad collegati alla stessa rete Wi-Fi.</string>
-	<key>NSAppleEventsUsageDescription</key>
-	<string>GardenOps usa Numbers per convertire in CSV gli archivi selezionati per l’importazione.</string>
 </dict>
 </plist>

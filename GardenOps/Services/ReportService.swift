@@ -235,6 +235,7 @@ enum ReportService {
             invoice.documentType == .invoice
                 && !invoice.isCreditNote
                 && invoice.status != .cancelled
+                && invoice.status != .draft
         }
 
         func statusAsOf(_ invoice: Invoice) -> InvoiceStatus {
@@ -270,7 +271,7 @@ enum ReportService {
         let issuedInvoicesTotal = issuedInvoices.reduce(Decimal(0)) { $0 + InvoiceService.total($1) }
 
         let creditNotesInYear = invoices
-            .filter { $0.isCreditNote && $0.status != .cancelled && isInSelectedYear($0.dateIssued) }
+            .filter { $0.isCreditNote && $0.status != .cancelled && $0.status != .draft && isInSelectedYear($0.dateIssued) }
             .sorted { $0.dateIssued > $1.dateIssued }
         let issuedCreditNotesTotal = creditNotesInYear.reduce(Decimal(0)) { $0 + InvoiceService.total($1) }
         let creditNoteRows = creditNotesInYear.map { note in
@@ -396,7 +397,9 @@ enum ReportService {
             calendar.isDate($0.date, equalTo: date, toGranularity: .month)
         }
         let invoicesInMonth = invoices.filter {
-            calendar.isDate($0.dateIssued, equalTo: date, toGranularity: .month) && $0.status != .cancelled
+            calendar.isDate($0.dateIssued, equalTo: date, toGranularity: .month)
+                && $0.status != .cancelled
+                && $0.status != .draft
         }
         let fiscalInvoicesInMonth = invoicesInMonth.filter {
             $0.documentType == .invoice || $0.documentType == .creditNote
@@ -408,7 +411,7 @@ enum ReportService {
             calendar.isDate($0.date, equalTo: date, toGranularity: .month)
         }
         let paymentsInMonth = invoices
-            .filter { $0.documentType == .invoice && $0.status != .cancelled }
+            .filter { $0.documentType == .invoice && $0.status != .cancelled && $0.status != .draft }
             .flatMap(\.payments)
             .filter { calendar.isDate($0.date, equalTo: date, toGranularity: .month) }
 
@@ -447,6 +450,7 @@ enum ReportService {
             $0.documentType == .invoice
                 && !$0.isCreditNote
                 && $0.status != .cancelled
+                && $0.status != .draft
                 && $0.dateIssued < end
         }
         let receivables = openInvoices.reduce(0) {

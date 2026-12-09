@@ -35,6 +35,7 @@ struct InvoicesView: View {
     @State private var showingCreateDocument = false
     @State private var showingInvoicesGuide = false
     @State private var invoiceFilter: InvoiceListFilter = .all
+    @AppStorage("invoiceNumberSortDirection") private var invoiceOrder: RecordOrdering.InvoiceDirection = .descending
 
     private var activeInvoices: [Invoice] {
         invoices.filter { $0.documentType == .invoice || $0.documentType == .creditNote }
@@ -45,17 +46,30 @@ struct InvoicesView: View {
     }
 
     private var filteredInvoices: [Invoice] {
-        activeInvoices.filter { invoice in
+        let matchingInvoices = activeInvoices.filter { invoice in
             let matchesSearch = searchText.isEmpty
                 || invoice.displayNumber.localizedCaseInsensitiveContains(searchText)
                 || (invoice.client?.name.localizedCaseInsensitiveContains(searchText) ?? false)
             let matchesReceivable = !receivablesOnly
                 || (!invoice.isCreditNote
                     && InvoiceService.remainingAmount(invoice, allInvoices: invoices) > 0
-                    && invoice.status != .cancelled)
+                    && invoice.status != .cancelled
+                    && invoice.status != .draft)
             let matchesListFilter = receivablesOnly || matchesInvoiceFilter(invoice)
             return matchesSearch && matchesReceivable && matchesListFilter
         }
+        guard !receivablesOnly else { return matchingInvoices }
+        return matchingInvoices.map { invoice in
+            (RecordOrdering.InvoiceKey(
+                year: invoice.year,
+                storedSequence: invoice.invoiceNumber,
+                displayNumber: invoice.displayNumber,
+                issuedOn: invoice.dateIssued,
+                id: invoice.id
+            ), invoice)
+        }
+        .sorted { $0.0.precedes($1.0, direction: invoiceOrder) }
+        .map { $0.1 }
     }
 
     private var filteredReceivableJobs: [Job] {
@@ -152,6 +166,12 @@ struct InvoicesView: View {
                                 }
                             }
                             .pickerStyle(.menu)
+                            Picker("Ordina per", selection: $invoiceOrder) {
+                                ForEach(RecordOrdering.InvoiceDirection.allCases) { direction in
+                                    Text(direction.label).tag(direction)
+                                }
+                            }
+                            .pickerStyle(.menu)
                         }
 
                         Section("Totali \(annualReferenceYear)") {
@@ -178,7 +198,15 @@ struct InvoicesView: View {
                         Section(receivablesOnly ? "Crediti fatturati aperti" : "") {
                             ForEach(filteredInvoices) { invoice in
                                 NavigationLink {
-                                    InvoiceDetailDestination(invoiceID: invoice.id)
+                                    if DocumentCorrectionService.canEditFiscalDraft(invoice) {
+                                        if invoice.draftKindRaw == "generated" {
+                                            GenerateInvoiceView(existingDraftID: invoice.id)
+                                        } else {
+                                            CreateManualDocumentView(existingDraftID: invoice.id)
+                                        }
+                                    } else {
+                                        InvoiceDetailDestination(invoiceID: invoice.id)
+                                    }
                                 } label: {
                                     InvoiceRow(invoice: invoice, allInvoices: invoices, showAging: receivablesOnly)
                                 }
@@ -817,6 +845,11 @@ struct InvoiceDetailView: View {
     @State private var cachedTitle = "Documento"
     @State private var deletionError: String?
 
+    private var canEditDraft: Bool { DocumentCorrectionService.canEditFiscalDraft(invoice) }
+    private var canCreditInvoice: Bool {
+        DocumentCorrectionService.canCreditInvoice(invoice, allInvoices: allInvoices)
+    }
+
     private var total: Decimal { InvoiceService.total(invoice) }
     private var linkedJobs: [Job] {
         let linkedJobIDs = Set(invoice.items.compactMap(\.linkedJobID))
@@ -908,6 +941,28 @@ struct InvoiceDetailView: View {
                 }
             }
 
+            if !canEditDraft {
+                Section("Hai trovato un errore?") {
+                    Text("Numero, data, voci e importi del documento restano invariati. Gli incassi si gestiscono separatamente qui sotto.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    if canCreditInvoice {
+                        Button {
+                            showingCreditNote = true
+                        } label: {
+                            Label("Correggi con una nota di credito", systemImage: "arrow.uturn.backward.circle")
+                        }
+                        Text("La nota viene collegata alla fattura originale. L’app non la invia allo SdI.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Nessuna nuova nota di credito disponibile da questo documento.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
             if invoice.isCreditNote {
                 Section("Collegamento") {
                     if let sourceInvoice = invoice.sourceInvoice {
@@ -959,39 +1014,54 @@ struct InvoiceDetailView: View {
             }
 
             Section("Voci") {
-                ForEach(invoice.items) { item in
-                    @Bindable var item = item
-                    VStack(alignment: .leading, spacing: 8) {
-                        TextField("Voce", text: Binding(
-                            get: { invoiceItemDisplayTitle(item, fallbackClientName: invoice.client?.name) },
-                            set: { item.title = $0 }
-                        ))
-                            .fontWeight(.medium)
-                        TextField("Descrizione", text: $item.itemDescription, axis: .vertical)
-                            .font(.caption)
-                        HStack {
-                            BoundDecimalTextField("Quantità", value: $item.quantity)
-                            BoundCurrencyTextField("Prezzo", value: $item.unitPrice)
+                if canEditDraft {
+                    ForEach(invoice.items) { item in
+                        @Bindable var item = item
+                        VStack(alignment: .leading, spacing: 8) {
+                            TextField("Voce", text: Binding(
+                                get: { invoiceItemDisplayTitle(item, fallbackClientName: invoice.client?.name) },
+                                set: { item.title = $0 }
+                            ))
+                                .fontWeight(.medium)
+                            TextField("Descrizione", text: $item.itemDescription, axis: .vertical)
+                                .font(.caption)
+                            HStack {
+                                BoundDecimalTextField("Quantità", value: $item.quantity)
+                                BoundCurrencyTextField("Prezzo", value: $item.unitPrice)
+                            }
+                            Text("Totale voce \(AppFormat.currency(item.quantity * item.unitPrice))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
-                        Text("Totale voce \(AppFormat.currency(item.quantity * item.unitPrice))")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
                     }
-                }
-                .onDelete { offsets in
-                    let items = invoice.items
-                    let itemsToDelete = offsets.compactMap { items[safe: $0] }
-                    for item in itemsToDelete {
-                        invoice.items.removeAll { $0.id == item.id }
-                        modelContext.delete(item)
+                    .onDelete { offsets in
+                        let items = invoice.items
+                        let itemsToDelete = offsets.compactMap { items[safe: $0] }
+                        for item in itemsToDelete {
+                            invoice.items.removeAll { $0.id == item.id }
+                            modelContext.delete(item)
+                        }
                     }
-                }
-                Button {
-                    let item = InvoiceItem(title: "Nuova voce", unitPrice: 0)
-                    modelContext.insert(item)
-                    invoice.items.append(item)
-                } label: {
-                    Label("Aggiungi voce", systemImage: "plus.circle")
+                    Button {
+                        let item = InvoiceItem(title: "Nuova voce", unitPrice: 0)
+                        modelContext.insert(item)
+                        invoice.items.append(item)
+                    } label: {
+                        Label("Aggiungi voce", systemImage: "plus.circle")
+                    }
+                } else {
+                    ForEach(invoice.items) { item in
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(invoiceItemDisplayTitle(item, fallbackClientName: invoice.client?.name))
+                                .fontWeight(.medium)
+                            if !item.itemDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                Text(item.itemDescription).font(.caption)
+                            }
+                            Text("\(AppFormat.number(item.quantity)) × \(AppFormat.currency(item.unitPrice))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
             }
 
@@ -1013,40 +1083,47 @@ struct InvoiceDetailView: View {
                         symbol: invoice.documentType.symbol
                     )
                 }
-                TextField("Numero documento", text: Binding(
-                    get: { invoice.displayNumber },
-                    set: { invoice.documentNumber = $0 }
-                ))
-                .currencyCodeInputStyle()
-                if InvoiceService.hasDuplicateDocumentNumber(
-                    invoice.displayNumber,
-                    year: invoice.year,
-                    documentType: invoice.documentType,
-                    invoices: allInvoices,
-                    ignoring: invoice.id
-                ) {
-                    WarningMessage("Numero documento già presente per \(invoice.year) e tipo \(invoice.documentType.title).")
-                }
-                DatePicker(
-                    "Data emissione",
-                    selection: Binding(
-                        get: { invoice.dateIssued },
-                        set: { newDate in
-                            invoice.dateIssued = newDate
-                            invoice.year = Calendar.current.component(.year, from: newDate)
-                        }
-                    ),
-                    displayedComponents: .date
-                )
-                if invoice.documentType == .occasionalReceipt, let paymentDate = invoice.payments.sorted(by: { $0.date > $1.date }).first?.date {
-                    LabeledValue(label: "Incasso ricevuto", value: AppFormat.date(paymentDate), symbol: "banknote")
+                if canEditDraft {
+                    TextField("Numero documento", text: Binding(
+                        get: { invoice.displayNumber },
+                        set: { invoice.documentNumber = $0 }
+                    ))
+                    .currencyCodeInputStyle()
+                    if InvoiceService.hasDuplicateDocumentNumber(
+                        invoice.displayNumber,
+                        year: invoice.year,
+                        documentType: invoice.documentType,
+                        invoices: allInvoices,
+                        ignoring: invoice.id
+                    ) {
+                        WarningMessage("Numero documento già presente per \(invoice.year) e tipo \(invoice.documentType.title).")
+                    }
+                    DatePicker(
+                        "Data emissione",
+                        selection: Binding(
+                            get: { invoice.dateIssued },
+                            set: { newDate in
+                                invoice.dateIssued = newDate
+                                invoice.year = Calendar.current.component(.year, from: newDate)
+                            }
+                        ),
+                        displayedComponents: .date
+                    )
+                    if invoice.documentType == .occasionalReceipt, let paymentDate = invoice.payments.sorted(by: { $0.date > $1.date }).first?.date {
+                        LabeledValue(label: "Incasso ricevuto", value: AppFormat.date(paymentDate), symbol: "banknote")
+                    } else {
+                        DatePicker("Scadenza", selection: $invoice.dueDate, displayedComponents: .date)
+                    }
+                    if !invoice.documentType.appliesTax {
+                        LabeledValue(label: "IVA", value: "Non applicata", symbol: "percent")
+                    } else {
+                        BoundDecimalTextField("Aliquota IVA %", value: $invoice.taxRateSnapshot)
+                    }
                 } else {
-                    DatePicker("Scadenza", selection: $invoice.dueDate, displayedComponents: .date)
-                }
-                if !invoice.documentType.appliesTax {
-                    LabeledValue(label: "IVA", value: "Non applicata", symbol: "percent")
-                } else {
-                    BoundDecimalTextField("Aliquota IVA %", value: $invoice.taxRateSnapshot)
+                    LabeledValue(label: "Numero documento", value: invoice.displayNumber, symbol: "number")
+                    LabeledValue(label: "Data emissione", value: AppFormat.date(invoice.dateIssued), symbol: "calendar")
+                    LabeledValue(label: "Scadenza", value: AppFormat.date(invoice.dueDate), symbol: "calendar.badge.clock")
+                    LabeledValue(label: "IVA", value: invoice.documentType.appliesTax ? "\(AppFormat.number(invoice.taxRateSnapshot))%" : "Non applicata", symbol: "percent")
                 }
                 if let sentOn = invoice.sentOn {
                     LabeledValue(label: "Inviata", value: AppFormat.date(sentOn), symbol: "paperplane")
@@ -1130,8 +1207,13 @@ struct InvoiceDetailView: View {
             }
 
             Section("Note") {
-                TextField("Note documento", text: $invoice.notes, axis: .vertical)
-                    .lineLimit(2...6)
+                if canEditDraft {
+                    TextField("Note documento", text: $invoice.notes, axis: .vertical)
+                        .lineLimit(2...6)
+                } else {
+                    Text(invoice.notes.isEmpty ? "Nessuna nota." : invoice.notes)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .toolbar {
@@ -1158,17 +1240,12 @@ struct InvoiceDetailView: View {
                         Label("Crea PDF", systemImage: "doc.richtext")
                     }
                 }
-                if invoice.documentType == .invoice {
-                    Button {
-                        showingCreditNote = true
+                if canEditDraft {
+                    Button(role: .destructive) {
+                        showingDeleteConfirmation = true
                     } label: {
-                        Label("Nota di credito", systemImage: "arrow.uturn.backward.circle")
+                        Label("Elimina bozza", systemImage: "trash")
                     }
-                }
-                Button(role: .destructive) {
-                    showingDeleteConfirmation = true
-                } label: {
-                    Label("Elimina", systemImage: "trash")
                 }
             }
         }
@@ -1267,7 +1344,13 @@ struct InvoiceDetailDestination: View {
 
     var body: some View {
         if let invoice = invoices.first {
-            if invoice.documentType == .account {
+            if DocumentCorrectionService.canEditFiscalDraft(invoice) {
+                if invoice.draftKindRaw == "generated" {
+                    GenerateInvoiceView(existingDraftID: invoice.id)
+                } else {
+                    CreateManualDocumentView(existingDraftID: invoice.id)
+                }
+            } else if invoice.documentType == .account {
                 HistoricalAccountDetailView(account: invoice)
             } else {
                 InvoiceDetailView(invoice: invoice)
@@ -1340,8 +1423,10 @@ private struct HistoricalAccountDetailView: View {
     @Query private var settings: [BusinessSettings]
     @Query private var allInvoices: [Invoice]
     @Query private var allJobs: [Job]
+    @Query private var incassi: [ClientIncasso]
     let account: Invoice
     @State private var showingGenerateInvoice = false
+    @State private var correctionSnapshot: DocumentCorrectionService.AccountSnapshot?
     @State private var pdfURL: URL?
 
     private var linkedJobs: [Job] {
@@ -1373,6 +1458,16 @@ private struct HistoricalAccountDetailView: View {
                 Label("Documento non fiscale / Conto da documentare", systemImage: "list.clipboard")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.orange)
+            }
+
+            if let snapshot = DocumentCorrectionService.accountSnapshot(account, incassi: incassi) {
+                Section("Hai trovato un errore?") {
+                    Button {
+                        correctionSnapshot = snapshot
+                    } label: {
+                        Label("Correggi conto", systemImage: "pencil")
+                    }
+                }
             }
 
             if !linkedInvoices.isEmpty {
@@ -1481,6 +1576,9 @@ private struct HistoricalAccountDetailView: View {
                 }
             }
         }
+        .sheet(item: $correctionSnapshot, onDismiss: { pdfURL = nil }) { snapshot in
+            AccountCorrectionView(account: account, snapshot: snapshot)
+        }
         .sheet(isPresented: $showingGenerateInvoice) {
             GenerateInvoiceView(
                 initialClientID: account.client?.id,
@@ -1499,6 +1597,7 @@ private func invoiceItemDisplayTitle(_ item: InvoiceItem, fallbackClientName: St
 struct GenerateInvoiceView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @Query(sort: \Client.name) private var clients: [Client]
     @Query(sort: \Job.date) private var jobs: [Job]
     @Query(sort: \ClientIncasso.date, order: .reverse) private var clientIncassi: [ClientIncasso]
@@ -1513,14 +1612,51 @@ struct GenerateInvoiceView: View {
     @State private var paymentDate = Date.now
     @State private var paymentMethod: PaymentMethod?
     @State private var errorMessage: String?
+    @State private var didLoadDraft = false
+    @State private var isGenerating = false
+    @State private var showingCloseConfirmation = false
+    @State private var draftSaveTask: Task<Void, Never>?
+    @SceneStorage("gardenops.invoice.activeGeneratedDraftID") private var storedDraftID = ""
+
+    private let requestedDraftID: UUID?
 
     init(
         initialClientID: UUID? = nil,
-        initialJobIDs: Set<UUID> = []
+        initialJobIDs: Set<UUID> = [],
+        existingDraftID: UUID? = nil
     ) {
+        requestedDraftID = existingDraftID
         _clientID = State(initialValue: initialClientID)
         _documentType = State(initialValue: .invoice)
         _selectedJobIDs = State(initialValue: initialJobIDs)
+    }
+
+    private var activeDraftID: UUID? {
+        requestedDraftID ?? UUID(uuidString: storedDraftID)
+    }
+
+    private var activeDraft: Invoice? {
+        guard let activeDraftID else { return nil }
+        return invoices.first { $0.id == activeDraftID && $0.status == .draft }
+    }
+
+    private var draftFingerprint: String {
+        let amounts = billingAmountTexts
+            .sorted { $0.key.uuidString < $1.key.uuidString }
+            .map { "\($0.key.uuidString):\($0.value)" }
+            .joined(separator: ";")
+        return [
+            clientID?.uuidString ?? "",
+            selectedJobIDs.map(\.uuidString).sorted().joined(separator: ","),
+            amounts,
+            String(issuedOn.timeIntervalSinceReferenceDate),
+            String(paymentDate.timeIntervalSinceReferenceDate),
+            paymentMethod?.rawValue ?? ""
+        ].joined(separator: "|")
+    }
+
+    private var hasUsefulDraftContent: Bool {
+        clientID != nil || !selectedJobIDs.isEmpty || !billingAmountTexts.isEmpty
     }
 
     private var eligibleJobs: [Job] {
@@ -1617,6 +1753,9 @@ struct GenerateInvoiceView: View {
                     }
                     .pickerStyle(.menu)
                     .onChange(of: documentType) {
+                        if documentType != .invoice {
+                            deleteGeneratedDraft(onlyIfEmpty: false)
+                        }
                         selectedJobIDs.removeAll()
                         billingAmountTexts.removeAll()
                         errorMessage = nil
@@ -1626,7 +1765,7 @@ struct GenerateInvoiceView: View {
                         .foregroundStyle(.secondary)
                     Picker("Cliente", selection: $clientID) {
                         Text("Seleziona un cliente").tag(nil as UUID?)
-                        ForEach(clients) { client in
+                        ForEach(RecordOrdering.clientsAlphabetically(clients, name: \.name, id: \.id)) { client in
                             Text(client.name).tag(client.id as UUID?)
                         }
                     }
@@ -1768,23 +1907,61 @@ struct GenerateInvoiceView: View {
             .navigationTitle(createButtonTitle)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Annulla") { dismiss() }
+                    Button("Chiudi") { requestClose() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(createButtonTitle) { generate() }
-                        .disabled(clientID == nil || selectedJobs.isEmpty || hasInvalidBillingAmounts || (needsPaymentDetails && paymentMethod == nil))
+                        .disabled(isGenerating || clientID == nil || selectedJobs.isEmpty || hasInvalidBillingAmounts || (needsPaymentDetails && paymentMethod == nil))
                 }
             }
 	        }
 	        .adaptiveSheetFrame(minWidth: 460, minHeight: 560)
 	        .onAppear {
+                prepareGeneratedDraft()
                 for job in eligibleJobs where selectedJobIDs.contains(job.id) {
-                    billingAmountTexts[job.id] = AppFormat.currencyInput(
-                        billingSnapshot(for: job).remainingBillableAmount
-                    )
+                    if billingAmountTexts[job.id] == nil {
+                        billingAmountTexts[job.id] = AppFormat.currencyInput(
+                            billingSnapshot(for: job).remainingBillableAmount
+                        )
+                    }
                 }
                 syncPaymentDefaults()
+                GardenOpsLog.swiftData.debug("Invoice editor appeared id=\(activeDraftID?.uuidString ?? "none", privacy: .public)")
             }
+	        .onChange(of: draftFingerprint) {
+                scheduleGeneratedDraftSave()
+            }
+            .onChange(of: scenePhase) {
+                GardenOpsLog.swiftData.debug("Invoice editor scenePhase changed value=\(String(describing: scenePhase), privacy: .public)")
+                if scenePhase != .active {
+                    draftSaveTask?.cancel()
+                    saveGeneratedDraftNow()
+                }
+            }
+            .onDisappear {
+                draftSaveTask?.cancel()
+                guard !isGenerating else { return }
+                if hasUsefulDraftContent {
+                    saveGeneratedDraftNow()
+                } else {
+                    deleteGeneratedDraft(onlyIfEmpty: true)
+                }
+                GardenOpsLog.swiftData.debug("Invoice editor disappeared id=\(activeDraftID?.uuidString ?? "none", privacy: .public)")
+            }
+            .alert("Chiudere la fattura?", isPresented: $showingCloseConfirmation) {
+                Button("Continua modifica", role: .cancel) {}
+                Button("Salva come bozza") {
+                    saveGeneratedDraftNow()
+                    dismiss()
+                }
+                Button("Elimina bozza", role: .destructive) {
+                    deleteGeneratedDraft(onlyIfEmpty: false)
+                    dismiss()
+                }
+            } message: {
+                Text("Cliente, interventi e importi resteranno disponibili nella lista Fatture con stato Bozza.")
+            }
+            .interactiveDismissDisabled(hasUsefulDraftContent)
 	    }
 
     private func jobSubtitle(for job: Job) -> String {
@@ -1900,6 +2077,89 @@ struct GenerateInvoiceView: View {
         }
     }
 
+    private func prepareGeneratedDraft() {
+        guard !didLoadDraft else { return }
+        didLoadDraft = true
+        guard let draft = activeDraft else { return }
+        storedDraftID = draft.id.uuidString
+        documentType = .invoice
+        clientID = draft.client?.id
+        issuedOn = draft.dateIssued
+        selectedJobIDs = Set(draft.items.compactMap(\.linkedJobID))
+        billingAmountTexts = Dictionary(uniqueKeysWithValues: draft.items.compactMap { item in
+            guard let jobID = item.linkedJobID else { return nil }
+            return (jobID, AppFormat.currencyInput(item.unitPrice))
+        })
+        GardenOpsLog.swiftData.debug("Invoice draft loaded by ID id=\(draft.id.uuidString, privacy: .public)")
+    }
+
+    private func scheduleGeneratedDraftSave() {
+        guard didLoadDraft, !isGenerating, documentType == .invoice else { return }
+        draftSaveTask?.cancel()
+        draftSaveTask = Task {
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled else { return }
+            await MainActor.run { saveGeneratedDraftNow() }
+        }
+    }
+
+    private func saveGeneratedDraftNow() {
+        guard didLoadDraft, !isGenerating, documentType == .invoice, hasUsefulDraftContent else { return }
+        do {
+            let draft: Invoice
+            if let activeDraft {
+                draft = activeDraft
+            } else {
+                draft = try InvoiceService.createManualDraft(
+                    allInvoices: invoices,
+                    issuedOn: issuedOn,
+                    dueDays: settings.first?.invoiceDueDays ?? 30,
+                    taxRate: settings.first?.taxRate ?? 0,
+                    draftKind: "generated",
+                    context: modelContext
+                )
+                storedDraftID = draft.id.uuidString
+            }
+            let amounts = Dictionary(uniqueKeysWithValues: selectedJobs.compactMap { job in
+                billingAmount(for: job).map { (job.id, $0) }
+            })
+            try InvoiceService.updateGeneratedInvoiceDraft(
+                draft,
+                client: clientID.flatMap { id in clients.first { $0.id == id } },
+                jobs: selectedJobs,
+                amountsByJobID: amounts,
+                issuedOn: issuedOn,
+                dueDays: settings.first?.invoiceDueDays ?? 30,
+                taxRate: settings.first?.taxRate ?? 0,
+                context: modelContext
+            )
+        } catch {
+            errorMessage = "Salvataggio automatico non riuscito: \(error.localizedDescription)"
+        }
+    }
+
+    private func requestClose() {
+        draftSaveTask?.cancel()
+        guard documentType == .invoice, hasUsefulDraftContent else {
+            deleteGeneratedDraft(onlyIfEmpty: true)
+            dismiss()
+            return
+        }
+        saveGeneratedDraftNow()
+        showingCloseConfirmation = true
+    }
+
+    private func deleteGeneratedDraft(onlyIfEmpty: Bool) {
+        guard let draft = activeDraft else {
+            storedDraftID = ""
+            return
+        }
+        let id = draft.id
+        guard (try? InvoiceService.deleteManualDraft(draft, onlyIfEmpty: onlyIfEmpty, context: modelContext)) == true else { return }
+        storedDraftID = ""
+        GardenOpsLog.swiftData.debug("Invoice draft deleted id=\(id.uuidString, privacy: .public)")
+    }
+
     private func generate() {
         guard clientID != nil else {
             errorMessage = "Seleziona un cliente."
@@ -1918,6 +2178,7 @@ struct GenerateInvoiceView: View {
             return
         }
         do {
+            isGenerating = true
             let invoice: Invoice
             if documentType == .invoice {
                 let amounts = Dictionary(uniqueKeysWithValues: selectedJobs.compactMap { job in
@@ -1931,6 +2192,7 @@ struct GenerateInvoiceView: View {
                     dueDays: settings.first?.invoiceDueDays ?? 30,
                     taxRate: settings.first?.taxRate ?? 0,
                     clientIncassi: clientIncassi,
+                    existingDraft: activeDraft,
                     context: modelContext
                 )
             } else {
@@ -1949,11 +2211,13 @@ struct GenerateInvoiceView: View {
                 )
                 try modelContext.save()
             }
+            storedDraftID = ""
             Task {
                 await InvoiceNotificationService.refresh(invoice: invoice)
             }
             dismiss()
         } catch {
+            isGenerating = false
             errorMessage = error.localizedDescription
         }
     }
@@ -1962,6 +2226,7 @@ struct GenerateInvoiceView: View {
 private struct CreateManualDocumentView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @Query(sort: \Client.name) private var clients: [Client]
     @Query private var invoices: [Invoice]
     @Query private var settings: [BusinessSettings]
@@ -1979,6 +2244,17 @@ private struct CreateManualDocumentView: View {
     @State private var paymentDate = Date.now
     @State private var paymentMethod: PaymentMethod?
     @State private var errorMessage: String?
+    @State private var showingCloseConfirmation = false
+    @State private var didLoadDraft = false
+    @State private var isFinalizing = false
+    @State private var draftSaveTask: Task<Void, Never>?
+    @SceneStorage("gardenops.invoice.activeManualDraftID") private var storedDraftID = ""
+
+    private let requestedDraftID: UUID?
+
+    init(existingDraftID: UUID? = nil) {
+        requestedDraftID = existingDraftID
+    }
 
     private var issuedYear: Int {
         Calendar.current.component(.year, from: issuedOn)
@@ -2012,8 +2288,43 @@ private struct CreateManualDocumentView: View {
             documentNumber,
             year: issuedYear,
             documentType: documentType,
-            invoices: invoices
+            invoices: invoices,
+            ignoring: activeDraftID
         )
+    }
+
+    private var activeDraftID: UUID? {
+        requestedDraftID ?? UUID(uuidString: storedDraftID)
+    }
+
+    private var activeDraft: Invoice? {
+        guard let activeDraftID else { return nil }
+        return invoices.first { $0.id == activeDraftID && $0.status == .draft }
+    }
+
+    private var draftFingerprint: String {
+        [
+            documentType.rawValue,
+            clientID?.uuidString ?? "",
+            String(issuedOn.timeIntervalSinceReferenceDate),
+            documentNumber,
+            linkedInvoiceID?.uuidString ?? "",
+            documentDescription,
+            amountText,
+            notes,
+            String(registerPayment),
+            String(paymentDate.timeIntervalSinceReferenceDate),
+            paymentMethod?.rawValue ?? ""
+        ].joined(separator: "|")
+    }
+
+    private var hasUsefulContent: Bool {
+        clientID != nil
+            || !documentDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || (AppFormat.decimal(from: amountText) ?? 0) != 0
+            || !notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || linkedInvoiceID != nil
+            || registerPayment
     }
 
     var body: some View {
@@ -2039,7 +2350,7 @@ private struct CreateManualDocumentView: View {
                     }
                     Picker("Cliente", selection: $clientID) {
                         Text("Seleziona un cliente").tag(nil as UUID?)
-                        ForEach(clients) { client in
+                        ForEach(RecordOrdering.clientsAlphabetically(clients, name: \.name, id: \.id)) { client in
                             Text(client.name).tag(client.id as UUID?)
                         }
                     }
@@ -2125,17 +2436,53 @@ private struct CreateManualDocumentView: View {
             .navigationTitle("Nuovo documento")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Annulla") { dismiss() }
+                    Button("Chiudi") { requestClose() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Salva") { save() }
-                        .disabled(clients.isEmpty)
+                        .disabled(clients.isEmpty || isFinalizing)
                 }
             }
         }
         .onAppear {
-            syncSuggestedDocumentNumber(force: true)
+            prepareDraft()
+            GardenOpsLog.swiftData.debug("Invoice editor appeared id=\(activeDraftID?.uuidString ?? "none", privacy: .public)")
         }
+        .onDisappear {
+            draftSaveTask?.cancel()
+            guard !isFinalizing else { return }
+            if hasUsefulContent {
+                saveDraftNow()
+            } else {
+                deleteEmptyDraft()
+            }
+            GardenOpsLog.swiftData.debug("Invoice editor disappeared id=\(activeDraftID?.uuidString ?? "none", privacy: .public)")
+        }
+        .onChange(of: draftFingerprint) {
+            scheduleDraftSave()
+        }
+        .onChange(of: scenePhase) {
+            GardenOpsLog.swiftData.debug("Invoice editor scenePhase changed value=\(String(describing: scenePhase), privacy: .public)")
+            if scenePhase != .active {
+                draftSaveTask?.cancel()
+                saveDraftNow()
+            }
+        }
+        .alert("Chiudere la fattura?", isPresented: $showingCloseConfirmation) {
+            Button("Continua modifica", role: .cancel) {}
+            Button("Salva come bozza") {
+                draftSaveTask?.cancel()
+                saveDraftNow()
+                dismiss()
+            }
+            Button("Elimina bozza", role: .destructive) {
+                discardDraft()
+                dismiss()
+            }
+        } message: {
+            Text("I dati inseriti resteranno disponibili nella lista Fatture con stato Bozza.")
+        }
+        .interactiveDismissDisabled(hasUsefulContent)
         .adaptiveSheetFrame(minWidth: 460, minHeight: 560)
     }
 
@@ -2165,36 +2512,38 @@ private struct CreateManualDocumentView: View {
         let cleanNotes = notes.trimmingCharacters(in: .whitespacesAndNewlines)
         let sourceInvoice = documentType == .creditNote ? selectedSourceInvoice : nil
         let taxRate = sourceInvoice?.taxRateSnapshot ?? settings.first?.taxRate ?? 0
-        let paymentNotes = documentType == .occasionalReceipt
-            ? "Incasso ricevuto per ricevuta prestazione occasionale."
-            : documentType == .account
-                ? "Incasso ricevuto per conto cliente."
-                : "Incasso ricevuto contestualmente al documento."
 
         do {
-            let invoice = try InvoiceService.createManualDocument(
+            guard let invoice = activeDraft else {
+                errorMessage = "La bozza non è disponibile. Chiudi e riapri la schermata per riprovare."
+                return
+            }
+            isFinalizing = true
+            try InvoiceService.updateManualDraft(
+                invoice,
                 client: client,
                 documentType: documentType,
                 documentNumber: cleanNumber,
                 description: documentDescription,
                 amount: amount,
-                allInvoices: invoices,
                 issuedOn: issuedOn,
                 dueDays: settings.first?.invoiceDueDays ?? 30,
                 taxRate: taxRate,
                 sourceInvoice: sourceInvoice,
                 notes: cleanNotes,
-                paymentDate: registerPayment ? paymentDate : nil,
-                paymentMethod: registerPayment ? paymentMethod : nil,
-                paymentNotes: registerPayment ? paymentNotes : "",
+                registerPayment: registerPayment,
+                paymentDate: paymentDate,
+                paymentMethod: paymentMethod,
                 context: modelContext
             )
-            try modelContext.save()
+            try InvoiceService.finalizeManualDraft(invoice, context: modelContext)
+            storedDraftID = ""
             Task {
                 await InvoiceNotificationService.refresh(invoice: invoice)
             }
             dismiss()
         } catch {
+            isFinalizing = false
             errorMessage = error.localizedDescription
         }
     }
@@ -2203,6 +2552,110 @@ private struct CreateManualDocumentView: View {
         guard force || !documentNumberEdited else { return }
         documentNumber = suggestedDocumentNumber
         documentNumberEdited = false
+    }
+
+    private func prepareDraft() {
+        guard !didLoadDraft else { return }
+        didLoadDraft = true
+
+        if let draft = activeDraft {
+            storedDraftID = draft.id.uuidString
+            load(draft)
+            GardenOpsLog.swiftData.debug("Invoice draft loaded by ID id=\(draft.id.uuidString, privacy: .public)")
+            return
+        }
+
+        do {
+            let draft = try InvoiceService.createManualDraft(
+                allInvoices: invoices,
+                issuedOn: issuedOn,
+                dueDays: settings.first?.invoiceDueDays ?? 30,
+                taxRate: settings.first?.taxRate ?? 0,
+                context: modelContext
+            )
+            storedDraftID = draft.id.uuidString
+            load(draft)
+        } catch {
+            errorMessage = "Impossibile creare la bozza: \(error.localizedDescription)"
+        }
+    }
+
+    private func load(_ draft: Invoice) {
+        documentType = draft.documentType
+        clientID = draft.client?.id
+        issuedOn = draft.dateIssued
+        documentNumber = draft.documentNumber
+        documentNumberEdited = !draft.documentNumber.isEmpty
+        linkedInvoiceID = draft.sourceInvoice?.id
+        documentDescription = draft.items.first?.title ?? ""
+        let amount = abs(draft.items.first?.unitPrice ?? 0)
+        amountText = amount == 0 ? "" : AppFormat.currencyInput(amount)
+        notes = draft.notes
+        registerPayment = !draft.payments.isEmpty
+        paymentDate = draft.payments.first?.date ?? .now
+        paymentMethod = draft.payments.first?.method
+    }
+
+    private func scheduleDraftSave() {
+        guard didLoadDraft, !isFinalizing else { return }
+        draftSaveTask?.cancel()
+        draftSaveTask = Task {
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled else { return }
+            await MainActor.run { saveDraftNow() }
+        }
+    }
+
+    private func saveDraftNow() {
+        guard didLoadDraft, !isFinalizing, let draft = activeDraft else { return }
+        do {
+            try InvoiceService.updateManualDraft(
+                draft,
+                client: clientID.flatMap { id in clients.first { $0.id == id } },
+                documentType: documentType,
+                documentNumber: documentNumber,
+                description: documentDescription,
+                amount: AppFormat.decimal(from: amountText),
+                issuedOn: issuedOn,
+                dueDays: settings.first?.invoiceDueDays ?? 30,
+                taxRate: selectedSourceInvoice?.taxRateSnapshot ?? settings.first?.taxRate ?? 0,
+                sourceInvoice: selectedSourceInvoice,
+                notes: notes,
+                registerPayment: registerPayment,
+                paymentDate: paymentDate,
+                paymentMethod: paymentMethod,
+                context: modelContext
+            )
+        } catch {
+            errorMessage = "Salvataggio automatico non riuscito: \(error.localizedDescription)"
+        }
+    }
+
+    private func requestClose() {
+        draftSaveTask?.cancel()
+        if hasUsefulContent {
+            saveDraftNow()
+            showingCloseConfirmation = true
+        } else {
+            discardDraft()
+            dismiss()
+        }
+    }
+
+    private func deleteEmptyDraft() {
+        guard let draft = activeDraft else { return }
+        let id = draft.id
+        guard (try? InvoiceService.deleteManualDraft(draft, onlyIfEmpty: true, context: modelContext)) == true else { return }
+        storedDraftID = ""
+        GardenOpsLog.swiftData.debug("Invoice draft deleted id=\(id.uuidString, privacy: .public)")
+    }
+
+    private func discardDraft() {
+        guard let draft = activeDraft else { return }
+        let id = draft.id
+        _ = try? InvoiceService.deleteManualDraft(draft, onlyIfEmpty: false, context: modelContext)
+        storedDraftID = ""
+        GardenOpsLog.swiftData.debug("Invoice draft deleted id=\(id.uuidString, privacy: .public)")
     }
 }
 

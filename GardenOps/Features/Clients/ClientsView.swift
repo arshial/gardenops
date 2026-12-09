@@ -9,13 +9,14 @@ struct ClientsView: View {
     @State private var showingClientsGuide = false
 
     private var filteredClients: [Client] {
-        clients.filter {
+        let matches = clients.filter {
             searchText.isEmpty
                 || $0.name.localizedCaseInsensitiveContains(searchText)
                 || $0.phone.localizedCaseInsensitiveContains(searchText)
                 || $0.address.localizedCaseInsensitiveContains(searchText)
                 || $0.email.localizedCaseInsensitiveContains(searchText)
         }
+        return RecordOrdering.clientsAlphabetically(matches, name: \.name, id: \.id)
     }
 
     var body: some View {

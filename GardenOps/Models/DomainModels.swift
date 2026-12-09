@@ -1009,6 +1009,7 @@ final class Invoice {
     var dateIssued: Date
     var dueDate: Date
     var statusRaw: String
+    var draftKindRaw: String = ""
     var notes: String
     var documentTypeRaw: String = InvoiceDocumentType.invoice.rawValue
     var taxRateSnapshot: Decimal = 0
@@ -1063,6 +1064,7 @@ final class Invoice {
         dateIssued: Date = .now,
         dueDate: Date,
         status: InvoiceStatus = .draft,
+        draftKind: String = "",
         notes: String = "",
         documentType: InvoiceDocumentType = .invoice,
         taxRateSnapshot: Decimal = 0,
@@ -1081,6 +1083,7 @@ final class Invoice {
         self.dateIssued = dateIssued
         self.dueDate = dueDate
         self.statusRaw = status.rawValue
+        self.draftKindRaw = draftKind
         self.notes = notes
         let resolvedDocumentType: InvoiceDocumentType = isCreditNote ? .creditNote : documentType
         self.documentTypeRaw = resolvedDocumentType.rawValue

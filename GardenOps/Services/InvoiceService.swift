@@ -118,7 +118,7 @@ enum InvoiceService {
         var invoicedAmount: Decimal = 0
         var linkedInvoiceIds = Set<UUID>()
 
-        for invoice in allInvoices where invoice.status != .cancelled {
+        for invoice in allInvoices where invoice.status != .cancelled && invoice.status != .draft {
             guard invoice.documentType == .invoice || invoice.documentType == .occasionalReceipt else {
                 continue
             }
@@ -197,6 +197,7 @@ enum InvoiceService {
         allInvoices.filter {
             $0.isCreditNote
                 && $0.status != .cancelled
+                && $0.status != .draft
                 && $0.sourceInvoice?.id == invoice.id
         }
     }
@@ -407,6 +408,200 @@ enum InvoiceService {
         }
     }
 
+    @discardableResult
+    static func createManualDraft(
+        allInvoices: [Invoice],
+        issuedOn: Date = .now,
+        dueDays: Int = 30,
+        taxRate: Decimal = 0,
+        draftKind: String = "manual",
+        context: ModelContext
+    ) throws -> Invoice {
+        let year = Calendar.current.component(.year, from: issuedOn)
+        let invoice = Invoice(
+            invoiceNumber: nextNumber(for: year, documentType: .invoice, invoices: allInvoices),
+            year: year,
+            documentNumber: suggestedDocumentNumber(for: year, documentType: .invoice, invoices: allInvoices),
+            client: nil,
+            dateIssued: issuedOn,
+            dueDate: Calendar.current.date(byAdding: .day, value: dueDays, to: issuedOn) ?? issuedOn,
+            status: .draft,
+            draftKind: draftKind,
+            documentType: .invoice,
+            taxRateSnapshot: taxRate
+        )
+        context.insert(invoice)
+        try context.save()
+        GardenOpsLog.swiftData.debug("Invoice draft created id=\(invoice.id.uuidString, privacy: .public)")
+        return invoice
+    }
+
+    static func isEmptyManualDraft(_ invoice: Invoice) -> Bool {
+        guard invoice.status == .draft else { return false }
+        return invoice.client == nil
+            && invoice.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && invoice.sourceInvoice == nil
+            && invoice.items.allSatisfy {
+                $0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && $0.itemDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && $0.unitPrice == 0
+            }
+            && invoice.payments.isEmpty
+    }
+
+    static func updateGeneratedInvoiceDraft(
+        _ invoice: Invoice,
+        client: Client?,
+        jobs: [Job],
+        amountsByJobID: [UUID: Decimal],
+        issuedOn: Date,
+        dueDays: Int,
+        taxRate: Decimal,
+        context: ModelContext
+    ) throws {
+        guard invoice.status == .draft else { return }
+        let year = Calendar.current.component(.year, from: issuedOn)
+        invoice.client = client
+        invoice.documentType = .invoice
+        invoice.year = year
+        invoice.dateIssued = issuedOn
+        invoice.dueDate = Calendar.current.date(byAdding: .day, value: dueDays, to: issuedOn) ?? issuedOn
+        invoice.taxRateSnapshot = taxRate
+
+        let existingByJobID = Dictionary(
+            uniqueKeysWithValues: invoice.items.compactMap { item in
+                item.linkedJobID.map { ($0, item) }
+            }
+        )
+        var retainedIDs = Set<UUID>()
+        invoice.items = jobs.map { job in
+            let item = existingByJobID[job.id] ?? InvoiceItem(
+                title: JobDisplay.title(for: job),
+                unitPrice: 0,
+                job: job,
+                linkedJobID: job.id
+            )
+            if item.modelContext == nil { context.insert(item) }
+            item.title = JobDisplay.title(for: job)
+            item.itemDescription = [
+                "Intervento del \(AppFormat.date(job.date))",
+                job.jobDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            ].filter { !$0.isEmpty }.joined(separator: " · ")
+            item.quantity = 1
+            item.unitPrice = amountsByJobID[job.id] ?? 0
+            item.job = job
+            item.linkedJobID = job.id
+            retainedIDs.insert(item.id)
+            return item
+        }
+        for item in existingByJobID.values where !retainedIDs.contains(item.id) {
+            context.delete(item)
+        }
+        try context.save()
+        GardenOpsLog.swiftData.debug("Invoice draft saved id=\(invoice.id.uuidString, privacy: .public)")
+    }
+
+    static func updateManualDraft(
+        _ invoice: Invoice,
+        client: Client?,
+        documentType: InvoiceDocumentType,
+        documentNumber: String,
+        description: String,
+        amount: Decimal?,
+        issuedOn: Date,
+        dueDays: Int,
+        taxRate: Decimal,
+        sourceInvoice: Invoice?,
+        notes: String,
+        registerPayment: Bool,
+        paymentDate: Date,
+        paymentMethod: PaymentMethod?,
+        context: ModelContext
+    ) throws {
+        guard invoice.status == .draft else { return }
+        let year = Calendar.current.component(.year, from: issuedOn)
+        invoice.client = client
+        invoice.documentType = documentType
+        invoice.documentNumber = documentNumber
+        invoice.invoiceNumber = sequenceNumber(
+            from: documentNumber,
+            fallback: invoice.invoiceNumber
+        )
+        invoice.year = year
+        invoice.dateIssued = issuedOn
+        invoice.dueDate = documentType == .creditNote
+            ? issuedOn
+            : Calendar.current.date(byAdding: .day, value: dueDays, to: issuedOn) ?? issuedOn
+        invoice.taxRateSnapshot = documentType.appliesTax ? taxRate : 0
+        invoice.sourceInvoice = documentType == .creditNote ? sourceInvoice : nil
+        invoice.notes = notes
+
+        let line: InvoiceItem
+        if let existing = invoice.items.first {
+            line = existing
+        } else {
+            line = InvoiceItem(title: "", unitPrice: 0)
+            context.insert(line)
+            invoice.items.append(line)
+        }
+        line.title = description
+        line.unitPrice = documentType == .creditNote ? -abs(amount ?? 0) : abs(amount ?? 0)
+        for extra in invoice.items.dropFirst() {
+            context.delete(extra)
+        }
+        invoice.items = [line]
+
+        if registerPayment, documentType != .creditNote {
+            let payment: Payment
+            if let existing = invoice.payments.first {
+                payment = existing
+            } else {
+                payment = Payment(invoice: invoice, client: client, amount: 0, method: .other)
+                context.insert(payment)
+                invoice.payments.append(payment)
+            }
+            payment.invoice = invoice
+            payment.client = client
+            payment.date = paymentDate
+            payment.amount = abs(amount ?? 0)
+            payment.method = paymentMethod ?? .other
+            for extra in invoice.payments.dropFirst() {
+                context.delete(extra)
+            }
+            invoice.payments = [payment]
+        } else {
+            for payment in invoice.payments {
+                context.delete(payment)
+            }
+            invoice.payments = []
+        }
+
+        try context.save()
+        GardenOpsLog.swiftData.debug("Invoice draft saved id=\(invoice.id.uuidString, privacy: .public)")
+    }
+
+    static func finalizeManualDraft(_ invoice: Invoice, context: ModelContext) throws {
+        guard invoice.status == .draft else { return }
+        invoice.status = invoice.documentType == .creditNote && invoice.sourceInvoice != nil ? .applied : .issued
+        invoice.draftKindRaw = ""
+        try context.save()
+    }
+
+    @discardableResult
+    static func deleteManualDraft(
+        _ invoice: Invoice,
+        onlyIfEmpty: Bool,
+        context: ModelContext
+    ) throws -> Bool {
+        guard invoice.status == .draft else { return false }
+        guard !onlyIfEmpty || isEmptyManualDraft(invoice) else { return false }
+        invoice.payments.forEach(context.delete)
+        invoice.items.forEach(context.delete)
+        context.delete(invoice)
+        try context.save()
+        return true
+    }
+
     static func displayDescription(
         for documentType: InvoiceDocumentType,
         sourceInvoice: Invoice? = nil
@@ -601,6 +796,7 @@ enum InvoiceService {
         dueDays: Int = 30,
         taxRate: Decimal = 0,
         clientIncassi: [ClientIncasso] = [],
+        existingDraft: Invoice? = nil,
         context: ModelContext
     ) throws -> Invoice {
         guard !jobs.isEmpty else { throw InvoiceServiceError.noJobs }
@@ -640,24 +836,45 @@ enum InvoiceService {
                 linkedJobID: job.id
             )
         }
-        let invoice = Invoice(
-            invoiceNumber: nextNumber(for: year, documentType: .invoice, invoices: allInvoices),
-            year: year,
-            documentNumber: suggestedDocumentNumber(for: year, documentType: .invoice, invoices: allInvoices),
-            client: client,
-            dateIssued: issuedOn,
-            dueDate: dueDate,
-            status: .issued,
-            documentType: .invoice,
-            taxRateSnapshot: taxRate,
-            items: items
-        )
-        context.insert(invoice)
+        let invoice: Invoice
+        if let existingDraft, existingDraft.status == .draft {
+            existingDraft.items.forEach(context.delete)
+            existingDraft.invoiceNumber = sequenceNumber(
+                from: existingDraft.documentNumber,
+                fallback: existingDraft.invoiceNumber
+            )
+            existingDraft.year = year
+            existingDraft.client = client
+            existingDraft.dateIssued = issuedOn
+            existingDraft.dueDate = dueDate
+            existingDraft.documentType = .invoice
+            existingDraft.taxRateSnapshot = taxRate
+            existingDraft.items = items
+            items.forEach(context.insert)
+            invoice = existingDraft
+        } else {
+            invoice = Invoice(
+                invoiceNumber: nextNumber(for: year, documentType: .invoice, invoices: allInvoices),
+                year: year,
+                documentNumber: suggestedDocumentNumber(for: year, documentType: .invoice, invoices: allInvoices),
+                client: client,
+                dateIssued: issuedOn,
+                dueDate: dueDate,
+                status: .issued,
+                documentType: .invoice,
+                taxRateSnapshot: taxRate,
+                items: items
+            )
+            context.insert(invoice)
+        }
+        invoice.status = .issued
+        invoice.draftKindRaw = ""
 
         let selectedJobIDs = Set(jobs.map(\.id))
         let linkedHistoricalAccounts = allInvoices.filter { historicalAccount in
             historicalAccount.documentType == .account
                 && historicalAccount.status != .cancelled
+                && historicalAccount.status != .draft
                 && historicalAccount.items.contains { item in
                     item.linkedJobID.map(selectedJobIDs.contains) == true
                 }
@@ -668,7 +885,7 @@ enum InvoiceService {
         }
 
         var transferredByOrigin: [UUID: Decimal] = [:]
-        for existingInvoice in allInvoices where existingInvoice.status != .cancelled {
+        for existingInvoice in allInvoices where existingInvoice.status != .cancelled && existingInvoice.status != .draft {
             guard existingInvoice.documentType == .invoice || existingInvoice.documentType == .occasionalReceipt else {
                 continue
             }
@@ -741,6 +958,7 @@ enum InvoiceService {
             .filter {
                 $0.documentType == .account
                     && $0.status != .cancelled
+                    && $0.status != .draft
                     && $0.items.contains { $0.linkedJobID == job.id }
             }
             .flatMap { account in

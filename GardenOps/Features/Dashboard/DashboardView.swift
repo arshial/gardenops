@@ -32,6 +32,7 @@ struct DashboardView: View {
                 && !$0.isCreditNote
                 && InvoiceService.remainingAmount($0, allInvoices: invoices) > 0
                 && $0.status != .cancelled
+                && $0.status != .draft
         }
     }
 

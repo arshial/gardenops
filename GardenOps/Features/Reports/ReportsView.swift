@@ -810,6 +810,7 @@ struct ReportsView: View {
             .filter {
                 $0.year == selectedYear
                     && $0.status != .cancelled
+                    && $0.status != .draft
                     && ($0.documentType == .invoice || $0.isCreditNote)
             }
             .reduce(0) { $0 + InvoiceService.subtotal($1) }
